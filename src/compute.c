@@ -13,6 +13,7 @@ typedef struct { uint64_t device; uint32_t bytes, host; } TransferSpan;
 struct Compute {
     int owns_device, wave32;
     CitriMode profile_mode, recording_mode;
+    uint32_t wmma_gfx12; /* 1 on RDNA4: cooperative matrices use the gfx12 lane layout */
     VkInstance instance;
     VkDevice device;
     VkQueue queue;
@@ -79,8 +80,8 @@ void citri_workspace_masks(Compute *c, uint32_t private_mask, uint32_t shared_ma
 
 static int add_pipeline(Compute *c, const uint32_t *code, size_t length, uint32_t count, const uint32_t *values, int wave32) {
     if (c->pipeline_count == sizeof(c->pipelines)/sizeof(c->pipelines[0]) || count > 2) return VK_ERROR_TOO_MANY_OBJECTS;
-    VkSpecializationMapEntry entries[4] = {{0,0,4},{1,4,4}};
-    uint32_t data[4] = {0};
+    VkSpecializationMapEntry entries[5] = {{0,0,4},{1,4,4}};
+    uint32_t data[5] = {0};
     if (count) memcpy(data, values, count*sizeof(*data));
     if (c->workspace_bytes) {
         entries[count] = (VkSpecializationMapEntry){2, count*4, 4};
@@ -88,6 +89,9 @@ static int add_pipeline(Compute *c, const uint32_t *code, size_t length, uint32_
         entries[count] = (VkSpecializationMapEntry){3, count*4, 4};
         data[count++] = c->shared_mask;
     }
+    /* Constant 7 selects the gfx12 fragment layout (shaders/wmma_layout.glsl). */
+    entries[count] = (VkSpecializationMapEntry){7, count*4, 4};
+    data[count++] = c->wmma_gfx12;
     VkSpecializationInfo spec = {count, entries, count*4, data};
     VkShaderModuleCreateInfo sm = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = length, .pCode = code};
     VkShaderModule shader;
@@ -98,7 +102,7 @@ static int add_pipeline(Compute *c, const uint32_t *code, size_t length, uint32_
         .requiredSubgroupSize = 32};
     VkComputePipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .layout = c->layout, .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-        .pNext = wave32 && c->wave32 ? &wave : NULL, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main", .pSpecializationInfo = count ? &spec : NULL}};
+        .pNext = wave32 && c->wave32 ? &wave : NULL, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main", .pSpecializationInfo = &spec}};
     rc = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &pi, NULL, &c->pipelines[c->pipeline_count]);
     vkDestroyShaderModule(c->device, shader, NULL);
     if (rc == VK_SUCCESS) ++c->pipeline_count;
@@ -169,19 +173,24 @@ fail:
     return rc;
 }
 
-/* Citri's matrix kernels are written for the RDNA3 fragment layout (RDNA4
- * lays fragments out differently, #5). Product names identify RDNA3 under any
- * driver; RADV also names the chip (NAVI3x, or GFX11xx for integrated GPUs). */
-static int rdna3(const VkPhysicalDeviceProperties *props) {
-    static const char *const names[] = {"RX 7", "PRO W7", "NAVI3", "GFX11"};
+/* Cooperative-matrix generation of a Radeon: 11 (RDNA3), 12 (RDNA4) or 0.
+ * The two lay matrix fragments out differently (shaders/wmma_layout.glsl).
+ * Product names identify them under any driver; RADV also names the chip
+ * (NAVI3x/NAVI4x, or GFX11xx/GFX12xx). CITRI_WMMA=gfx11|gfx12 overrides. */
+static int radeon_generation(const VkPhysicalDeviceProperties *props) {
+    static const char *const rdna4[] = {"RX 90", "AI PRO R9", "NAVI4", "GFX12"};
+    static const char *const rdna3[] = {"RX 7", "PRO W7", "NAVI3", "GFX11"};
+    const char *force = getenv("CITRI_WMMA");
+    if (force && !strcmp(force, "gfx11")) return 11;
+    if (force && !strcmp(force, "gfx12")) return 12;
     if (props->vendorID != 0x1002) return 0;
-    for (size_t i = 0; i < sizeof(names)/sizeof(*names); ++i)
-        if (strstr(props->deviceName, names[i])) return 1;
+    for (size_t i = 0; i < sizeof(rdna4)/sizeof(*rdna4); ++i) if (strstr(props->deviceName, rdna4[i])) return 12;
+    for (size_t i = 0; i < sizeof(rdna3)/sizeof(*rdna3); ++i) if (strstr(props->deviceName, rdna3[i])) return 11;
     return 0;
 }
 
-/* The GPU at index, or else the most preferred RDNA3 Radeon: an RX 7900 XTX
- * (the target), then another discrete GPU, then an integrated one. */
+/* The GPU at index, or else the most preferred RDNA4 or RDNA3 Radeon: an RX
+ * 9070 XT (this engine's target), then another discrete GPU, then an integrated one. */
 static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu,
                            VkPhysicalDeviceProperties *props, char *error) {
     uint32_t count = 0;
@@ -196,13 +205,13 @@ static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu
         if (index >= 0 && i != (uint32_t)index) continue;
         VkPhysicalDeviceProperties p;
         vkGetPhysicalDeviceProperties(devices[i], &p);
-        if (!rdna3(&p)) {
+        if (!radeon_generation(&p)) {
             if (index >= 0)
                 snprintf(error, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128,
-                         "Vulkan GPU %u is %s. Citri requires an RDNA3 Radeon.", i, p.deviceName);
+                         "Vulkan GPU %u is %s. This engine requires an RDNA4 or RDNA3 Radeon (CITRI_WMMA=gfx11|gfx12 overrides).", i, p.deviceName);
             continue;
         }
-        int rank = strstr(p.deviceName, "7900 XTX") ? 0 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1 : 2;
+        int rank = strstr(p.deviceName, "9070 XT") ? 0 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1 : 2;
         if (rank < best_rank) { best = (int)i; best_rank = rank; *props = p; }
     }
     if (best >= 0) {
@@ -216,7 +225,7 @@ static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu
         if (index >= 0)
             snprintf(error, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128, "Vulkan GPU index %d was not found", index);
         else
-            strcpy(error, "No RDNA3 Radeon is visible to Vulkan");
+            strcpy(error, "No RDNA4 or RDNA3 Radeon is visible to Vulkan");
     }
     return VK_ERROR_INITIALIZATION_FAILED;
 }
@@ -237,6 +246,7 @@ int citri_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t len
         c->gpu = gpu = parent->gpu;
         c->device = parent->device;
         c->wave32 = parent->wave32;
+        c->wmma_gfx12 = parent->wmma_gfx12;
         c->queue = parent->queue;
         family = parent->family;
         timestamps = parent->timestamp_ns > 0;
@@ -249,6 +259,7 @@ int citri_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t len
         CHECK(vkCreateInstance(&instance, NULL, &c->instance));
         CHECK(select_gpu(c->instance, gpu_index, &gpu, &props, device_error));
         c->gpu = gpu;
+        c->wmma_gfx12 = radeon_generation(&props) == 12;
         uint32_t n = 0;
         memcpy(c->name, props.deviceName, sizeof(c->name));
         if (bytes > props.limits.maxStorageBufferRange) { rc = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
