@@ -17,10 +17,12 @@ Measured on one RX 9070 XT with the default model (ISTA-DASLab's GSQ-RCO IQ3_XXS
 ## Credits
 
 - **Kazuho Oku** wrote the engine. This repository is a fork that follows his `main`: the `main` branch here is a fast-forward mirror of it.
-- **gdexkarma** found the RDNA4 cooperative-matrix layout and wrote the fix, the 4-bit attention cache and the matrix-core threshold for routed experts, in [gdexkarma/citron](https://github.com/gdexkarma/citron). Those commits are cherry-picked here with their authorship.
+- **gdexkarma** found the RDNA4 cooperative-matrix layout and wrote the fix, the 4-bit attention cache and the matrix-core threshold for routed experts, in [gdexkarma/citron](https://github.com/gdexkarma/citron). Those commits are cherry-picked here with their authorship. The 262,144-token window on a 16 GB card comes from that 4-bit cache: the fork fits it too with `--kv-cache q4`. This engine makes it the default and measures it.
 - This repository adds the port of those changes to the Citri engine layout, the defaults for a 16 GB card, a cap on reasoning tokens, and the measurements below.
 
 Upstream's README, which documents the options and features this engine inherits, is kept as [UPSTREAM-README.md](UPSTREAM-README.md).
+
+**Related engine.** [gdexkarma/citri-qwen4heretic-rx9070xt](https://github.com/gdexkarma/citri-qwen4heretic-rx9070xt) (`Qwen4Heretic/RX9070XT`) builds on this one: Heretic (abliterated) weights applied at load, token bans, and a 229,376-token default context that leaves room for a desktop on the same card.
 
 ## Install
 
