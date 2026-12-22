@@ -66,14 +66,17 @@ class Citri::Engine::Qwen4::RX9070XT < Citri::Engine::Qwen4::RX7900XTX
     end
     return result if result
     spent = timings.predicted_n
+    first = %i[@prompt_n @cache_n @start @excluded_prompt @decode_start].to_h { |name| [name, timings.instance_variable_get(name)] }
     wrap = Vocab.tokens(@vocab, BUDGET_WRAP)
     rest = limit - spent - wrap.size
     return ['length', @cache.cached_tokens] unless rest.positive?
     ids = prepared.ids + Vocab.tokens(@vocab, thought) + wrap
     answer = Prepared.new(ids, prepared.sampling, prepared.conversation, false)
     reason, = super(answer, Reusing.new(request), rest, timings, &emit)
-    # The second run restarted the token count; report both runs' output.
+    # The second run restarted the timings. Report the request's own prompt,
+    # and both runs' output over both runs' time.
     timings.instance_variable_set(:@predicted_n, timings.predicted_n + spent + wrap.size)
+    first.each { |name, value| timings.instance_variable_set(name, value) unless value.nil? }
     [reason, @cache.cached_tokens]
   end
 
