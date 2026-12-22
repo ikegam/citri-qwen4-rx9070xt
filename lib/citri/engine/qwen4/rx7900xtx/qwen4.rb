@@ -16,14 +16,14 @@ class Citri::Engine::Qwen4::RX7900XTX
     end.freeze
     WMMA_EXPERT_FORMATS = %w[Q8_0 Q4_K Q5_K Q6_K IQ4_XS].map { |type| TILES.fetch(type).first }.freeze
     WIDE_WMMA_EXPERT_FORMATS = (WMMA_EXPERT_FORMATS + %w[IQ2_XXS IQ2_XS IQ2_S IQ3_XXS IQ3_S].map { |type| TILES.fetch(type).first }).freeze
-    WIDE_WMMA_BATCH = Integer(ENV.fetch('CITRON_WIDE_WMMA_BATCH', '4096'))
+    WIDE_WMMA_BATCH = Integer(ENV.fetch('CITRI_WIDE_WMMA_BATCH', '4096'))
     BACKBONE_MATRIX_FORMATS = %w[Q4_K Q5_K Q6_K IQ4_XS].map { |type| TILES.fetch(type).first }.freeze
     attr_reader :ple_input, :rope_input
 
     # Prompt batch rows, the same for every model and decoder. The three-pass
     # adapter's two extra passes keep their own K/V and recurrent state; it
     # keeps 128 rows, which leave the most memory free at a 256K context.
-    PREFILL_BATCH = 4096
+    PREFILL_BATCH = Integer(ENV.fetch('CITRI_PREFILL_BATCH', '4096')) # the RX 9070 XT engine sets 2048
     LOOPED_PREFILL_BATCH = 128
     def self.prefill_batch(looped: nil) = looped ? LOOPED_PREFILL_BATCH : PREFILL_BATCH
 
@@ -49,7 +49,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       @recurrent_gated = {}
       # Routed IQ2/IQ3 experts switch to matrix cores at this prompt batch.
       # 4096 was tuned on RDNA3; on an RX 9070 XT 1024 already wins (2048:
-      # 4,320 vs 3,870 tok/s on a 23K prompt). CITRON_WIDE_WMMA_BATCH overrides.
+      # 4,320 vs 3,870 tok/s on a 23K prompt). CITRI_WIDE_WMMA_BATCH overrides.
       @matrix_expert_formats = batch >= WIDE_WMMA_BATCH ? WIDE_WMMA_EXPERT_FORMATS : WMMA_EXPERT_FORMATS
       @use_langfix = langfix
       @split_ffn = split_ffn
@@ -737,7 +737,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     # heads 36 (9 per pair); see shaders/qwen4_kv.glsl and --kv-cache.
     def write_attention_cache(vec,blocks,dim,value=false)
       return super unless dim == 256 && @capacity > meta('attention.indexer.top_k')
-      q4 = value ? RX7900XTX.kv_format[1] : RX7900XTX.kv_format[0]
+      q4 = value ? ::Citri::Engine::Qwen4::RX7900XTX.kv_format[1] : ::Citri::Engine::Qwen4::RX7900XTX.kv_format[0]
       pair_words = q4 ? 9 : 17
       cache = reserve(@capacity * (blocks/2) * pair_words)
       @kv_layout << [cache,(blocks/2)*pair_words,1]

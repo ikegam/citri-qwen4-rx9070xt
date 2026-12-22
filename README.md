@@ -1,96 +1,93 @@
-**Citron has become [Citri](https://github.com/kazuho/citri): a runtime, and engines that each run one model on one kind of hardware, distributed as RubyGems. This repository, Citron's original home, now maintains the engine for Qwen4 on the Radeon RX 7900 XTX (`Qwen4/RX7900XTX`). See [#29](https://github.com/kazuho/citri-qwen4-rx7900xtx/issues/29) for the migration.**
+# Citri for Qwen4 on RX 9070 XT
 
-**Engines for other hardware, including macOS, are listed on the [Citri wiki](https://github.com/kazuho/citri/wiki).**
+This is a [Citri](https://github.com/kazuho/citri) engine for Qwen4-35B-A3B on a single **Radeon RX 9070 XT (RDNA4, 16 GB)**. It is [Kazuho Oku's RX 7900 XTX engine](https://github.com/kazuho/citri-qwen4-rx7900xtx) with what a 16 GB RDNA4 card needs. The model's full **262,144-token context**, the DFlash2 drafter and image input all fit in the card's memory.
 
-# Citri for Qwen4 on RX 7900 XTX
+Measured on one RX 9070 XT with the default model (ISTA-DASLab's GSQ-RCO IQ3_XXS), DFlash2 on, 262,144-token context:
 
-This engine is designed for long contexts and agentic work on a single Radeon RX 7900 XTX. It targets Qwen4-35B-A3B in the GSQ-RCO-IQ3_XXS quantization and defaults to a **256K-token context** (262,144 tokens shared by the prompt and response). Other RDNA3 cards are supported, provided that they have enough memory.
+| | Result |
+| --- | ---: |
+| Decode, six agent prompts of 6K–18K tokens, sampled | 208–258 tokens/s (median 232) |
+| Prefill, 244,762-token prompt, three planted facts recalled | about 3,800 tokens/s (64 s) |
+| The same prompt with a changed last line | 1 s (244,224 tokens reused) |
+| Image, 1024×640 invoice read | 5.6 s |
+| VRAM in use, of 16,304 MiB | 15,912 MiB |
 
-At commit `595609a`, Citri achieved the following throughput (tokens/s) with 65,024-token prompts in its default 256K window.
+[How these were measured, and the other configurations tried](#measurements)
 
-| Workload | Prefill | Decode | Prefill (DFlash2) | Decode (DFlash2) |
-| --- | ---: | ---: | ---: | ---: |
-| English | 4,568.3 | 178.02 | 4,565.9 | 232.34 |
-| Python | 4,571.2 | 170.48 | 4,567.3 | 304.16 |
+## Credits
 
-[Benchmark details, near-full-window results, comparisons with llama.cpp and Strata, and reproduction commands](benchmark.md)
+- **Kazuho Oku** wrote the engine. This repository is a fork that follows his `main`: the `main` branch here is a fast-forward mirror of it.
+- **gdexkarma** found the RDNA4 cooperative-matrix layout and wrote the fix, the 4-bit attention cache and the matrix-core threshold for routed experts, in [gdexkarma/citron](https://github.com/gdexkarma/citron). Those commits are cherry-picked here with their authorship.
+- This repository adds the port of those changes to the Citri engine layout, the defaults for a 16 GB card, a cap on reasoning tokens, and the measurements below.
 
-This repository is the `Qwen4/RX7900XTX` engine of Citri. The `citri` command, its OpenAI-compatible server and the chat UI come from the [citri core repository](https://github.com/kazuho/citri).
+Upstream's README, which documents the options and features this engine inherits, is kept as [UPSTREAM-README.md](UPSTREAM-README.md).
 
-## Install Using Gem
+## Install
 
-Installing the gem builds the engine. It needs Ruby 3.2 or later with its development headers, Git and Git LFS, CMake, GNU Make, C and C++ compilers with OpenMP, Vulkan headers and loader, `glslc` from shaderc 2025.2 or later, SPIR-V Tools and `unzip`.
-
-```sh
-gem install citri-qwen4-rx7900xtx
-citri --engine Qwen4/RX7900XTX --listen
-```
-
-The gem brings in the `citri` gem and fetches the llama.cpp and LangFix commits it pins. `citri` then serves the OpenAI-compatible endpoint at `http://127.0.0.1:8080/v1` and the chat UI at `http://127.0.0.1:8080/`.
-
-- The first start downloads the following into the Hugging Face cache, as llama.cpp does. Later starts reuse them, and offline starts use the cache.
-
-  | Download | From |
-  | --- | --- |
-  | GSQ-RCO IQ3_XXS model (15.5 GB) and its shared Q8_0 n-gram table (21.8 GB) | [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
-  | DFlash2 drafter (BF16, 0.8 GB), gufo-org's conversion of [RadixArk's](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) | [gufo-org](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF) |
-  | Vision projector (BF16, 0.9 GB) | [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
-
-- `-m ista:iq3xxs` names this default and `-m ista:q4ks` selects the Q4_K_S model (20.9 GB). The engine links the n-gram table next to the first shard under the second shard's name, which the loaders look for. `-m FILE` runs a local GGUF instead: pass its first shard, and the engine finds the second in the same directory. [Unsloth's UD-IQ4_XS and UD-Q4_K_M files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) are also supported.
-- DFlash2 speculative decoding and image input are on by default. `--disable-draft` and `--disable-vision` turn them off; `--draft FILE` and `--mmproj FILE` use local files.
-- `--listen 9000` or `--listen HOST:PORT` choose another address; a port alone binds to loopback. The API accepts requests without authentication. Without `--listen`, the prompt on stdin is sent as one user message; the answer goes to stdout and the reasoning to stderr.
-- Get the model ID from `GET /v1/models` and send messages to `POST /v1/chat/completions`.
-- Reasoning defaults to `high`; `--reasoning off|low|high|xhigh` changes it. Sampling follows the [defaults recommended by Unsloth](https://unsloth.ai/docs/jp/moderu/qwen4), including temperature 1.0 with reasoning on and 0.7 with reasoning off.
-- `citri --engine Qwen4/RX7900XTX --help` lists the engine's options.
-
-## Building Manually
-
-Build from a checkout with the tools above and Rake, using the `citri` gem for the command and the chat UI:
+There is no RubyGems release yet. Build from a checkout. It needs Ruby 3.2 or later with its development headers, Rake, Git, CMake, GNU Make, C and C++ compilers with OpenMP, Vulkan headers and loader, `glslc` from shaderc 2025.2 or later, SPIR-V Tools and `unzip`. Git LFS is needed for the LangFix weights.
 
 ```sh
 gem install citri
-git clone https://github.com/kazuho/citri-qwen4-rx7900xtx.git
-cd citri-qwen4-rx7900xtx
+git clone https://github.com/ikegam/citri-qwen4-rx9070xt.git
+cd citri-qwen4-rx9070xt
 git submodule update --init
 rake
-citri -I lib --engine Qwen4/RX7900XTX --listen
+citri -I lib --engine Qwen4/RX9070XT --listen
 ```
 
-`-I lib` adds this checkout to the launcher's load path. `rake test` runs the tests; with Minitest 6, first run `gem install minitest minitest-mock`. `bin/citri-engine` runs one generation in this engine directly and reports its timings, for benchmarks and profiling; it accepts the same model and sampling options, and `--raw-prompt` completes stdin verbatim. `rake gem` builds the gem from the checkout.
+The first start downloads the model (15.5 GB), its n-gram table (21.8 GB), the drafter and the vision projector into the Hugging Face cache, as upstream does. `citri` then serves the OpenAI-compatible endpoint at `http://127.0.0.1:8080/v1` and the chat UI at `http://127.0.0.1:8080/`.
 
-## Features
+Do not install this engine and `citri-qwen4-rx7900xtx` side by side: they share file names.
 
-### DFlash2 Drafter
+`rake test` has one failure in `test/server_test.rb` (an unknown model name is expected to return 404) with the `citri` 0.1.4 core; it fails the same way without this repository's changes.
 
-Speculative decoding with the DFlash2 drafter is on by default. The engine loads gufo-org's BF16 drafter as `llama-quantize --tensor-type 'selector_.*=bf16' … q8_0` would convert it, with its matrices in Q8_0 and its selector tables in BF16, so no conversion step is needed. `--disable-draft` turns it off, and `--draft FILE` uses a local BF16 or Q8_0 drafter.
+## What differs from the RX 7900 XTX engine
 
-### Images
+| | RX 7900 XTX engine | This engine |
+| --- | --- | --- |
+| Cooperative-matrix layout | RDNA3 | RDNA4, chosen from the device name (`CITRI_WMMA=gfx11` or `gfx12` overrides) |
+| Attention cache | Q8 | 4-bit (`--kv-cache q4`); `q8` and `k8v4` remain selectable |
+| Prompt batch | 4,096 rows | 2,048 rows (`CITRI_PREFILL_BATCH`) |
+| Routed IQ experts on matrix cores | from 4,096 rows | from 1,024 rows (`CITRI_WIDE_WMMA_BATCH`) |
+| Reasoning cap | none | `--reasoning-budget N`, or `reasoning_budget_tokens` in a request |
 
-Image input is on by default, with ISTA-DASLab's vision projector. Chat messages can include images as `image_url` parts with base64 data URLs. Citri encodes each image on the CPU with llama.cpp’s mtmd, which maps the projector (about 0.9 GB) from the file, so the system can reclaim its pages between images. `--disable-vision` turns it off, and `--mmproj FILE` uses a local projector.
+**Why the layout matters.** RDNA4 lays out 16×16 cooperative-matrix fragments differently from RDNA3. With the RDNA3 layout on an RDNA4 card nothing fails: short prompts answer correctly, and prompts of 64 tokens or more come back as fluent text about something else. Check a port with a long prompt whose answer you can verify.
 
-### Fixing Language Mixtures
+**Why the cache is 4-bit.** With the Q8 cache, a 16 GB card holds about 128K tokens of context alongside the weights. With 4-bit K and V the whole 262,144-token window fits together with the drafter. `k8v4` at 262,144 does not fit: the driver places the overflow in system memory without an error and decode falls to about 44 tokens/s. If decode is suddenly several times slower, check that the card's memory has not overflowed (`mem_info_gtt_used` in sysfs was 0.4 GiB in every configuration that fit).
 
-Use `--enable-langfix` to reduce unintended language switching in the answer. Citri skips the correction inside `<think>…</think>`. [Qwen4 LangFix](https://github.com/yi-sudo/qwen4-langfix)
+**The reasoning cap.** When a request's reasoning reaches the budget, the engine closes the thought and continues from the cached prefix to the answer. Without it, Qwen4 at the default effort often reasons for several thousand tokens on prompts that need a short decision.
 
-### Raising the Reasoning Temperature
-[@raspy135 reported](https://x.com/raspy135/status/2129447779777015836) that a higher temperature during reasoning improved Qwen4’s scores on GPQA Diamond and AIME 2024. Try `--reasoning-temperature 0.9 --temperature 0.6`.
+## Measurements
 
-### Three-pass Adapter
+One RX 9070 XT (16 GB) on OCuLink (PCIe 4.0 ×4), Ryzen 7 255, 64 GB RAM, Linux 7.3.6, Mesa 26.3.1 (RADV). The power limit of the card was 231 W.
 
-Download Jason Titus’s [three-pass adapter](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B/resolve/1574631bdf25566d969a65292cc41234da4228c8/mlx/default_t3/loop_adapter_mlx.safetensors) and pass its path with `--looped /path/to/loop_adapter_mlx.safetensors`. DFlash2 works with the three-pass target as well.
+The six agent prompts are real prompts of an agent that reads market tables and answers in a fixed format (three of about 17K tokens, three of 6K–7K), sent with sampling and a reasoning budget. "Quality" is twelve questions with machine-checkable answers and three coding tasks run against tests, asked twice. The long prompt has three facts planted at its start, middle and end.
 
-### Command-line Mode
+| Model | Drafter | Context | VRAM (MiB) | Decode (tokens/s) | Quality | Long prompt |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| ISTA GSQ-RCO IQ3_XXS (default) | DFlash2 | 262,144 | 15,912 | 208–258 | 24/24, 6/6 | 244,762 tokens: 3/3 in 64 s |
+| ISTA GSQ-RCO IQ3_XXS | DFlash2 | 196,608 | 15,512 | 207–262 | — | — |
+| GSQ-RCO Q2_K_XL (a community requantization) | DFlash2 | 262,144 | 15,774 | 194–265 | 24/24, 6/6 | 244,762 tokens: 3/3 in 66 s |
 
-Without `--listen`, Citri reads a prompt from stdin, sends it as one user message, and writes the answer to stdout and any reasoning to stderr.
+Earlier measurements on gdexkarma's fork, before the port to the Citri layout, with a GSQ-RCO Q2_K_XL model:
 
-```sh
-echo 'What is the purpose of HTTP caching?' | citri -e Qwen4/RX7900XTX
-```
+| Setting | Decode (tokens/s, median) | Note |
+| --- | ---: | --- |
+| No drafter | 162 | |
+| DFlash2, width 8, confidence 0.35 / 0.5 / 0.7 | 220 / 229 / 220 | the cutoff makes no measurable difference |
+| DFlash2, width 4 | 231 | |
+| Prompt batch 512 → 2,048 with routed experts on matrix cores | — | prefill of the six prompts 21.4 s → 19.6 s, 200 MiB less VRAM |
+| `--kv-cache k8v4` at 262,144 | 44 | overflows the card |
 
-## Frequently Asked Questions
+Without a drafter, one decode step takes about 6 ms, and more than half of it is the dense projection kernel reading weights. Decode on this card is close to what its memory bandwidth allows; the drafter is where the remaining speed comes from.
 
-### Any plan to support other models or video cards?
+## Branches
 
-No. But you can fork the repository and have an AI agent adjust the code. Forks are listed on the [Citri wiki](https://github.com/kazuho/citri/wiki).
+- `main` is a fast-forward mirror of [kazuho/citri-qwen4-rx7900xtx](https://github.com/kazuho/citri-qwen4-rx7900xtx) `main` (GitHub's "Sync fork" keeps it current). Nothing else is committed to it.
+- `rx9070xt` (the default branch) is `main` plus this engine's changes. Upstream is merged into it.
 
-Citri takes a minimalist approach. It is easy for the agents to vibe code support for new models or GLSL shaders optimized for each deployment.
+To keep those merges small, the engine's parts stay under upstream's paths (`lib/citri/engine/qwen4/rx7900xtx/`). `lib/citri/engine/qwen4/rx9070xt.rb` holds what is specific to this card.
+
+## License
+
+MIT, as upstream. See [LICENSE](LICENSE).

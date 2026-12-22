@@ -76,5 +76,5 @@ task :gem do
     "#{path} #{url} #{commit}\n"
   end
   File.write("#{ENGINE_EXT}/submodules.pin", pins.join)
-  sh 'gem', 'build', 'citri-qwen4-rx7900xtx.gemspec'
+  sh 'gem', 'build', 'citri-qwen4-rx9070xt.gemspec'
 end
