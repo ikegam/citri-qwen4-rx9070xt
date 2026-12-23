@@ -14,6 +14,12 @@ Measured on one RX 9070 XT with the default model (ISTA-DASLab's GSQ-RCO IQ3_XXS
 
 [How these were measured, and the other configurations tried](#measurements)
 
+## Contributing
+
+Issues and pull requests are welcome from everyone, including benchmark results from your own card.
+
+Open pull requests against the `rx9070xt` branch of `ikegam/citri-qwen4-rx9070xt`. This repository is a fork, so GitHub may preselect `kazuho/citri-qwen4-rx7900xtx` as the base: please check it before you submit. `main` only mirrors upstream and takes no changes here. Changes that are not specific to this card are better sent upstream.
+
 ## Credits
 
 - **Kazuho Oku** wrote the engine. This repository is a fork that follows his `main`: the `main` branch here is a fast-forward mirror of it.
