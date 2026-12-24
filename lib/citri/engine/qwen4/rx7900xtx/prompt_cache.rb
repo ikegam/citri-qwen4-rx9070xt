@@ -51,6 +51,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     def release_device
+      # K/V moved out for the image encoder (make_room) goes with the graph:
+      # restoring it into the next one would fail, or fill an empty session.
+      @swapped = nil
       @lifetime&.close
       @lifetime = nil
     end
