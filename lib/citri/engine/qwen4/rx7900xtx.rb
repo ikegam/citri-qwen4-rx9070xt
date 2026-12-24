@@ -82,7 +82,18 @@ class Citri::Engine::Qwen4::RX7900XTX
     @cache = PromptCache.new(@model,@vocab,@context_size,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,
                              sessions:sessions,ram_mib:budget,storage:storage,images:@images)
     @cache.allocate(@defaults)
+    if @images && (room = @cache.room_for_images) < @images.gpu_bytes
+      @vision_off = "images are off: the image encoder needs #{@images.gpu_bytes / 2**20} MiB of GPU memory and " \
+                    "#{room / 2**20} MiB are free"
+      warn "warning: #{@vision_off}"
+      @cache.disable_images
+      @images.close
+      @images = nil
+    end
   end
+
+  # The prompt cache, for the core's session files (POST /slots).
+  def prompt_cache = @cache
 
   def close
     @cache&.close
@@ -101,7 +112,9 @@ class Citri::Engine::Qwen4::RX7900XTX
        presence_penalty: @defaults.presence_penalty, repeat_penalty: @defaults.repetition_penalty}}}
   end
 
-  Prepared = Struct.new(:ids, :sampling, :conversation, :thinking) do
+  # images: the request's image bytes by index (Images#ids), encoded only
+  # if prefill reaches them.
+  Prepared = Struct.new(:ids, :sampling, :conversation, :thinking, :images) do
     def prompt_tokens = ids.size
   end
 
@@ -119,8 +132,8 @@ class Citri::Engine::Qwen4::RX7900XTX
     text = request.chat ? conversation.prompt(sampling) : data['prompt']
     raise ArgumentError, 'expected a nonempty text prompt' unless text.is_a?(String) && !text.empty?
     ids = request.chat ? Chat.tokens(@vocab, @specials, text) : Vocab.tokens(@vocab, text)
-    ids = with_images(ids, conversation.images) if request.chat
-    Prepared.new(ids, sampling, conversation, request.chat && effort != 'off')
+    ids, images = with_images(ids, conversation.images) if request.chat
+    Prepared.new(ids, sampling, conversation, request.chat && effort != 'off', images || {})
   end
 
   # Reasoning runs until </think>; a <tool_call> block in the answer becomes
@@ -133,7 +146,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     output = Output.new(stops, &emit)
     call_bytes = nil
     calls = 0
-    reason = catch(:stop) do
+    reason = with_images_of(prepared) { catch(:stop) do
       @cache.generate(ids, limit, sampling: prepared.sampling, seed: request.seed, reuse: request.reuse, key: request.cache_key,
                       timings: timings) do |id|
         timings.record_token
@@ -170,7 +183,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       else
         'stop'
       end
-    end
+    end }
     [reason, @cache.cached_tokens]
   end
 
@@ -183,11 +196,24 @@ class Citri::Engine::Qwen4::RX7900XTX
   end
 
   # Each <|image_pad|> of an image part becomes that image's tokens.
+  # Returns the IDs with each image's tokens in place of its marker, and the
+  # images' bytes by index. Images are only tokenized here; the prompt cache
+  # encodes those that prefill reaches.
   def with_images(ids, images)
-    return ids if images.empty?
-    raise ArgumentError, 'images need a server started with --mmproj' unless @images
+    return [ids, {}] if images.empty?
+    raise ArgumentError, @vision_off || 'images need a server started with --mmproj' unless @images
     raise ArgumentError, 'image markers do not match the images' unless ids.count(Images::TOKEN) == images.size
-    expanded = images.map { |bytes| @images.ids(bytes) }
-    ids.flat_map { |id| id == Images::TOKEN ? expanded.shift : id }
+    pending = {}
+    expanded = images.map do |bytes|
+      index, tokens = @images.ids(bytes)
+      pending[index] = bytes
+      tokens
+    end
+    [ids.flat_map { |id| id == Images::TOKEN ? expanded.shift : id }, pending]
+  end
+
+  def with_images_of(prepared, &generation)
+    return yield unless @images
+    @images.with(prepared.images, &generation)
   end
 end

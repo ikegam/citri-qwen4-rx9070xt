@@ -739,7 +739,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       return super unless dim == 256 && @capacity > meta('attention.indexer.top_k')
       q4 = value ? ::Citri::Engine::Qwen4::RX7900XTX.kv_format[1] : ::Citri::Engine::Qwen4::RX7900XTX.kv_format[0]
       pair_words = q4 ? 9 : 17
-      cache = reserve(@capacity * (blocks/2) * pair_words)
+      cache = reserve_kv(@capacity * (blocks/2) * pair_words)
       @kv_layout << [cache,(blocks/2)*pair_words,1]
       record(0,blocks/2,41,vec,cache,@position,blocks,q4 ? 1 : 0)
       cache
@@ -760,7 +760,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       query = alloc(width*heads)
       record(0, heads, 5, q, weight('indexer.q_norm.weight').first, query, width, width,
              meta('rope.dimension_count'), rope_position, @eps, bits(meta('rope.freq_base')))
-      pooled = reserve(blocks*width/2)
+      pooled = reserve_kv(blocks*width/2)
       @kv_layout << [pooled,width/2,pool]
       ring = state(pool*width)
       record(0, 1, 29, k, ring, pooled, @position, weight('indexer.k_norm.weight').first,

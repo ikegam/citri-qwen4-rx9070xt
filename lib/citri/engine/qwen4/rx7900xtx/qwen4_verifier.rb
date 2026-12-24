@@ -1,4 +1,5 @@
 require_relative 'base'
+require_relative 'kv_region'
 require_relative 'qwen4_prompt_graph'
 
 class Citri::Engine::Qwen4::RX7900XTX
@@ -232,7 +233,12 @@ class Citri::Engine::Qwen4::RX7900XTX
   class Qwen4Verifier
     attr_reader :position, :device
 
-    def self.open(model, capacity, gpu_index: nil, langfix: false, candidates: 20, sampling: nil, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil, lifetime: nil, &work)
+    # kv_region: the groups' K/V in a KVRegion (kv_region), so that their
+    # memory can be freed for a while (not with looped adapters, whose later
+    # passes share the first's buffer).
+    attr_reader :kv_region
+
+    def self.open(model, capacity, gpu_index: nil, langfix: false, candidates: 20, sampling: nil, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil, lifetime: nil, kv_region: false, &work)
       raise ArgumentError, 'invalid context' unless capacity.between?(1,model.metadata.fetch('qwen4exp.context_length'))
       raise ArgumentError, 'invalid candidate count' unless candidates.between?(1,64)
       layers = model.metadata.fetch('qwen4exp.block_count')-model.metadata.fetch('qwen4exp.nextn_predict_layers')
@@ -246,13 +252,14 @@ class Citri::Engine::Qwen4::RX7900XTX
       end
       embedding = Qwen4Embedding.new(model)
       lifetime&.defer { embedding.close }
+      region = KVRegion.new(groups) if kv_region && !looped
       bind = lambda do |active,device|
         if active.size == groups.size
-          work.call(new(active,embedding,capacity,candidates,device,batch,sampling,track: !!lifetime))
+          work.call(new(active,embedding,capacity,candidates,device,batch,sampling,track: !!lifetime).tap { |v| v.instance_variable_set(:@kv_region, region) })
         else
           g = groups.fetch(active.size)
           prev = [active.last[1],active.last[0].output] unless active.empty?
-          g.run(resident:true,previous:prev,gpu_index:gpu_index,readback:g==groups.last,lifetime:lifetime) do |ctx,arena,name|
+          g.run(resident:true,previous:prev,gpu_index:gpu_index,readback:g==groups.last,lifetime:lifetime,region:region) do |ctx,arena,name|
             bind.call(active+[[g,ctx,arena]],name)
           end
         end
@@ -274,6 +281,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     attr_reader :tokens, :images
+
+    # The first group's context, on the device all the groups share.
+    def context = @chain.first
     attr_writer :langfix_phase
 
     # The encoder whose image tokens prompts may contain.
@@ -312,7 +322,9 @@ class Citri::Engine::Qwen4::RX7900XTX
       @tokens.slice!(position..)
       @position = position
       # Restoring a parked session replaces the history, which may be longer.
-      @rope.sync(@tokens)
+      # The rotary positions follow at the next run: a restored history may
+      # hold images that only the next request sends again.
+      @rope_stale = true
       @embedding.restore(history || @initial_history)
       @penalty_history = Images.plain(@tokens.last(Sampling::HISTORY)) if @penalty_history
       @pending = @deferred_restore = nil
@@ -427,6 +439,10 @@ class Citri::Engine::Qwen4::RX7900XTX
       @active.each do |g,_,arena|
         next if !head && g==@active.last.first
         arena[g.position*4,positions.bytesize] = positions
+      end
+      if @rope_stale
+        @rope.sync(@tokens.first(@position))
+        @rope_stale = false
       end
       raise 'rotary positions out of step' unless @rope.size == @position
       Qwen4Embedding.write_rope(@active,@rope.append(ids),head:head)

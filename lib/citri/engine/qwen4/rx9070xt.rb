@@ -71,7 +71,7 @@ class Citri::Engine::Qwen4::RX9070XT < Citri::Engine::Qwen4::RX7900XTX
     rest = limit - spent - wrap.size
     return ['length', @cache.cached_tokens] unless rest.positive?
     ids = prepared.ids + Vocab.tokens(@vocab, thought) + wrap
-    answer = Prepared.new(ids, prepared.sampling, prepared.conversation, false)
+    answer = Prepared.new(ids, prepared.sampling, prepared.conversation, false, prepared.images)
     reason, = super(answer, Reusing.new(request), rest, timings, &emit)
     # The second run restarted the timings. Report the request's own prompt,
     # and both runs' output over both runs' time.
