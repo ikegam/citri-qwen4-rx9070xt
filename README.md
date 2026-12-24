@@ -9,7 +9,7 @@ Measured on one RX 9070 XT with the default model (ISTA-DASLab's GSQ-RCO IQ3_XXS
 | Decode, six agent prompts of 6K–18K tokens, sampled | 208–258 tokens/s (median 232) |
 | Prefill, 244,762-token prompt, three planted facts recalled | about 3,800 tokens/s (64 s) |
 | The same prompt with a changed last line | 1 s (244,224 tokens reused) |
-| Image, 1024×640 invoice read | 5.6 s |
+| Image, 1024×640 invoice read (Q2_K_XL model) | 2.0–3.3 s |
 | VRAM in use, of 16,304 MiB | 15,912 MiB |
 
 [How these were measured, and the other configurations tried](#measurements)
@@ -41,7 +41,7 @@ The first start downloads the model (15.5 GB), its n-gram table (21.8 GB), the d
 
 Do not install this engine and `citri-qwen4-rx7900xtx` side by side: they share file names.
 
-`rake test` has one failure in `test/server_test.rb` (an unknown model name is expected to return 404) with the `citri` 0.1.4 core; it fails the same way without this repository's changes.
+`rake test` passes with the `citri` 0.1.5 core.
 
 ## What differs from the RX 7900 XTX engine
 
@@ -51,11 +51,14 @@ Do not install this engine and `citri-qwen4-rx7900xtx` side by side: they share 
 | Attention cache | Q8 | 4-bit (`--kv-cache q4`); `q8` and `k8v4` remain selectable |
 | Prompt batch | 4,096 rows | 2,048 rows (`CITRI_PREFILL_BATCH`) |
 | Routed IQ experts on matrix cores | from 4,096 rows | from 1,024 rows (`CITRI_WIDE_WMMA_BATCH`) |
+| Sparse page of the K/V ranges | 4 KiB | 64 KiB, which RADV asks for (Mesa 26.3.1) |
 | Reasoning cap | none | `--reasoning-budget N`, or `reasoning_budget_tokens` in a request |
 
 **Why the layout matters.** RDNA4 lays out 16×16 cooperative-matrix fragments differently from RDNA3. With the RDNA3 layout on an RDNA4 card nothing fails: short prompts answer correctly, and prompts of 64 tokens or more come back as fluent text about something else. Check a port with a long prompt whose answer you can verify.
 
 **Why the cache is 4-bit.** With the Q8 cache, a 16 GB card holds about 128K tokens of context alongside the weights. With 4-bit K and V the whole 262,144-token window fits together with the drafter. `k8v4` at 262,144 does not fit: the driver places the overflow in system memory without an error and decode falls to about 44 tokens/s. If decode is suddenly several times slower, check that the card's memory has not overflowed (`mem_info_gtt_used` in sysfs was 0.4 GiB in every configuration that fit).
+
+**Images on 16 GB.** Upstream encodes images on the GPU since 0.1.4. With the full window this card has no room left for the encoder, so for each image the session's K/V moves to host memory and back. The 1024×640 invoice takes 2.0–3.3 s (5.6 s with the CPU encoder before), and an image sent in the middle of an 89K-token conversation was answered in 2.2 s with the conversation intact. `GGML_VK_VISIBLE_DEVICES` must not hide the card, or image requests are refused.
 
 **The reasoning cap.** When a request's reasoning reaches the budget, the engine closes the thought and continues from the cached prefix to the answer. Without it, Qwen4 at the default effort often reasons for several thousand tokens on prompts that need a short decision.
 
@@ -69,7 +72,7 @@ The six agent prompts are real prompts of an agent that reads market tables and 
 | --- | --- | ---: | ---: | ---: | --- | --- |
 | ISTA GSQ-RCO IQ3_XXS (default) | DFlash2 | 262,144 | 15,912 | 208–258 | 24/24, 6/6 | 244,762 tokens: 3/3 in 64 s |
 | ISTA GSQ-RCO IQ3_XXS | DFlash2 | 196,608 | 15,512 | 207–262 | — | — |
-| GSQ-RCO Q2_K_XL (a community requantization) | DFlash2 | 262,144 | 15,774 | 194–265 | 24/24, 6/6 | 244,762 tokens: 3/3 in 66 s |
+| GSQ-RCO Q2_K_XL (a community requantization), after merging upstream 0.1.4 | DFlash2 | 262,144 | 15,792 | 202–309 | 24/24, 6/6 | 244,762 tokens: 3/3 in 66 s |
 
 Earlier measurements on gdexkarma's fork, before the port to the Citri layout, with a GSQ-RCO Q2_K_XL model:
 
