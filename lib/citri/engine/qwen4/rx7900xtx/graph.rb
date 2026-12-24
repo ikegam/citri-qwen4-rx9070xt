@@ -275,7 +275,9 @@ class Citri::Engine::Qwen4::RX7900XTX
 
     # Page-aligned at both ends (4 KiB, the sparse binding page), and listed
     # in kv_ranges.
-    KV_PAGE = 1024
+    # RADV asks for 64 KiB (Mesa 26.3.1, on RDNA3 and RDNA4); a multiple of a
+    # smaller page also serves drivers that ask for less.
+    KV_PAGE = 16384
     def reserve_kv(words)
       @words = (@words + KV_PAGE - 1) / KV_PAGE * KV_PAGE
       offset = reserve(words)
